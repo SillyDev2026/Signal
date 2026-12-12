@@ -1,0 +1,30 @@
+name: Signal Luau regression suite
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  luau-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Signal
+        uses: actions/checkout@v4
+      - name: Checkout pinned official Luau
+        uses: actions/checkout@v4
+        with:
+          repository: luau-lang/luau
+          ref: 2a3d8937c19c8fd9f7b72b6ec9068c62760e6588
+          path: .luau-toolchain
+      - name: Build official Luau CLI and compiler
+        run: make -C .luau-toolchain config=release luau luau-compile -j2
+      - name: Compile all Signal source and test scripts
+        run: .luau-toolchain/luau-compile --null EventBus.lua Signal.lua Promise.lua tests/*.lua tests/*.luau
+      - name: Execute production Promise portable regressions
+        run: python3 tests/run_promise_portable.py .luau-toolchain/luau
