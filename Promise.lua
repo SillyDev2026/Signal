@@ -83,7 +83,7 @@ function Promise:_flushCallbacks()
 	self._callbacks = {}
 
 	for _, cb in ipairs(callbacks) do
-		local fn = (self._state == FULFILLED) and cb.fulfilled or cb.rejected
+		local fn = if self._state == FULFILLED then cb.fulfilled else cb.rejected
 		if fn then
 			local ok, result = pcall(fn, self._value)
 			if ok then
@@ -231,17 +231,22 @@ end
 
 function Promise.timeOut(promise, seconds)
 	return Promise.new(function(resolve, reject)
-		local timedOut = false
-
-		task.delay(seconds, function()
-			timedOut = true
+		local settled = false
+		local timer = task.delay(seconds, function()
+			if settled then return end
+			settled = true
 			reject("Promise timed out")
 		end)
-
 		promise:andThen(function(value)
-			if not timedOut then resolve(value) end
-		end):catch(function(err)
-			if not timedOut then reject(err) end
+			if settled then return end
+			settled = true
+			pcall(task.cancel, timer)
+			resolve(value)
+		end, function(reason)
+			if settled then return end
+			settled = true
+			pcall(task.cancel, timer)
+			reject(reason)
 		end)
 	end)
 end
@@ -285,28 +290,72 @@ function Promise.retryAsync(executor, retries, delaySeconds)
 	end)
 end
 
+local function hasDisconnect(connection)
+	local ok, method = pcall(function() return connection.Disconnect end)
+	return ok and type(method) == "function"
+end
+
 function Promise.fromEvent(signal)
-	return Promise.new(function(resolve)
-		local conn
-		conn = signal:Connect(function(...)
-			resolve(...)
-			conn:Disconnect()
+	return Promise.new(function(resolve, reject)
+		local conn = nil
+		local received = false
+		local ok, result = pcall(function()
+			return signal:Connect(function(...)
+				if received then return end
+				received = true
+				if conn then conn:Disconnect() end
+				resolve(...)
+			end)
 		end)
+		if not ok or not hasDisconnect(result) then
+			reject(if ok then "INVALID_EVENT_CONNECTION" else result)
+			return
+		end
+		conn = result
+		if received then conn:Disconnect() end
 	end)
 end
 
 function Promise.fromEvents(signals)
-	return Promise.new(function(resolve)
+	return Promise.new(function(resolve, reject)
 		local results = {}
-		local completed = 0
 		local total = #signals
-
-		for i, s in ipairs(signals) do
-			s:Connect(function(...)
-				results[i] = {...}
-				completed += 1
-				if completed == total then resolve(results) end
+		if total == 0 then resolve(results) return end
+		local completed = 0
+		local settled = false
+		local seen = {}
+		local subscriptions = {}
+		local function cleanup()
+			for _, connection in ipairs(subscriptions) do
+				pcall(function() connection:Disconnect() end)
+			end
+			table.clear(subscriptions)
+		end
+		for i, signal in ipairs(signals) do
+			local ok, connection = pcall(function()
+				return signal:Connect(function(...)
+					if settled or seen[i] then return end
+					seen[i] = true
+					results[i] = {...}
+					completed += 1
+					if completed == total then
+						settled = true
+						cleanup()
+						resolve(results)
+					end
+				end)
 			end)
+			if not ok or not hasDisconnect(connection) then
+				settled = true
+				cleanup()
+				reject(if ok then "INVALID_EVENT_CONNECTION" else connection)
+				return
+			end
+			if settled then
+				connection:Disconnect()
+			else
+				table.insert(subscriptions, connection)
+			end
 		end
 	end)
 end
