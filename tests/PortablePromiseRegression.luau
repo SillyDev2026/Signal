@@ -80,6 +80,15 @@ test("Failed event registration disconnects already registered sources", functio
     assert(first:Active() == 0)
 end)
 
+test("Malformed connection handle cleans previously registered listeners", function()
+    local first = event()
+    local invalid = {Connect = function() return 123 end}
+    local reason = nil
+    Promise.fromEvents({first, invalid}):catch(function(value) reason = value end)
+    advance(0)
+    assert(reason == "INVALID_EVENT_CONNECTION" and first:Active() == 0)
+end)
+
 test("Synchronous event delivery is disconnected after registration", function()
     local removed = 0
     local quick = {Connect = function(_, callback)
