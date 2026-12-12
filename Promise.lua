@@ -290,6 +290,11 @@ function Promise.retryAsync(executor, retries, delaySeconds)
 	end)
 end
 
+local function hasDisconnect(connection)
+	local ok, method = pcall(function() return connection.Disconnect end)
+	return ok and type(method) == "function"
+end
+
 function Promise.fromEvent(signal)
 	return Promise.new(function(resolve, reject)
 		local conn = nil
@@ -302,7 +307,7 @@ function Promise.fromEvent(signal)
 				resolve(...)
 			end)
 		end)
-		if not ok or result == nil or type(result.Disconnect) ~= "function" then
+		if not ok or not hasDisconnect(result) then
 			reject(if ok then "INVALID_EVENT_CONNECTION" else result)
 			return
 		end
@@ -340,7 +345,7 @@ function Promise.fromEvents(signals)
 					end
 				end)
 			end)
-			if not ok or connection == nil or type(connection.Disconnect) ~= "function" then
+			if not ok or not hasDisconnect(connection) then
 				settled = true
 				cleanup()
 				reject(if ok then "INVALID_EVENT_CONNECTION" else connection)
